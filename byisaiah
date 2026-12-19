@@ -1,0 +1,364 @@
+--[[ Advanced Menu + Screen Particles (Roblox LocalScript) ]]
+-- Toggle: RightShift. Menu opens -> particles fly across screen.
+-- Menu closes -> particles cleanly removed.
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ===== CONFIG =====
+local TOGGLE_KEY = Enum.KeyCode.RightShift
+local PARTICLE_COUNT = 90
+local PARTICLE_SPEED_MIN = 180
+local PARTICLE_SPEED_MAX = 520
+local PARTICLE_SIZE_MIN = 1.5
+local PARTICLE_SIZE_MAX = 4.5
+local PARTICLE_LIFETIME = 1.6
+
+-- ===== THEME =====
+local THEME = {
+    bg        = Color3.fromRGB(18, 20, 26),
+    panel     = Color3.fromRGB(26, 29, 38),
+    panel2    = Color3.fromRGB(34, 38, 50),
+    accent    = Color3.fromRGB(120, 255, 190),
+    accent2   = Color3.fromRGB(90, 190, 255),
+    text      = Color3.fromRGB(235, 240, 250),
+    subtext   = Color3.fromRGB(150, 160, 180),
+    stroke    = Color3.fromRGB(55, 62, 80),
+}
+
+-- ===== STATE =====
+local menuOpen = false
+local particleLayer = nil
+local particleConn = nil
+local particles = {}
+
+-- ===== HELPERS =====
+local function new(class, props)
+    local inst = Instance.new(class)
+    for k, v in pairs(props or {}) do inst[k] = v end
+    return inst
+end
+
+local function corner(inst, r)
+    inst.Parent = inst
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r)
+    c.Parent = inst
+    return c
+end
+
+-- ===== SCREEN PARTICLE LAYER =====
+local function createParticleLayer()
+    local gui = new("ScreenGui", {
+        Name = "FF_ParticleLayer",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 50,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        Parent = playerGui,
+    })
+
+    local viewport = workspace.CurrentCamera.ViewportSize
+
+    local function spawnParticle()
+        local size = math.random() * (PARTICLE_SIZE_MAX - PARTICLE_SIZE_MIN) + PARTICLE_SIZE_MIN
+        local p = new("Frame", {
+            Name = "P",
+            Size = UDim2.fromOffset(size, size),
+            Position = UDim2.fromOffset(math.random(-60, viewport.X), math.random(-60, viewport.Y)),
+            BackgroundColor3 = (math.random() > 0.5) and THEME.accent or THEME.accent2,
+            BackgroundTransparency = 0,
+            BorderSizePixel = 0,
+            Parent = gui,
+        })
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(1, 0)
+        c.Parent = p
+
+        -- Glow via a larger, transparent outer circle.
+        local glow = new("Frame", {
+            Size = UDim2.fromScale(2.2, 2.2),
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            BackgroundColor3 = p.BackgroundColor3,
+            BackgroundTransparency = 0.75,
+            BorderSizePixel = 0,
+            Parent = p,
+        })
+        local gc = Instance.new("UICorner")
+        gc.CornerRadius = UDim.new(1, 0)
+        gc.Parent = glow
+
+        local angle = math.random() * math.pi * 2
+        local speed = math.random() * (PARTICLE_SPEED_MAX - PARTICLE_SPEED_MIN) + PARTICLE_SPEED_MIN
+        local dir = Vector2.new(math.cos(angle), math.sin(angle))
+        local startPos = Vector2.new(math.random(-60, viewport.X), math.random(-60, viewport.Y))
+        local t = 0
+
+        local conn
+        conn = RunService.RenderStepped:Connect(function(dt)
+            if not gui.Parent then conn:Disconnect() return end
+            t += dt
+            local pos = startPos + dir * speed * t
+            p.Position = UDim2.fromOffset(pos.X, pos.Y)
+
+            -- Fade near end of lifetime.
+            local alpha = math.clamp(t / PARTICLE_LIFETIME, 0, 1)
+            p.BackgroundTransparency = alpha
+            glow.BackgroundTransparency = 0.75 + alpha * 0.25
+
+            if t >= PARTICLE_LIFETIME then
+                conn:Disconnect()
+                p:Destroy()
+            end
+        end)
+
+        table.insert(particles, { frame = p, conn = conn })
+    end
+
+    -- Spawn continuously while layer exists.
+    local spawnAccum = 0
+    particleConn = RunService.Heartbeat:Connect(function(dt)
+        if not menuOpen then return end
+        spawnAccum += dt
+        local rate = PARTICLE_COUNT / 2.2 -- particles per second
+        while spawnAccum >= 1 / rate do
+            spawnAccum -= 1 / rate
+            spawnParticle()
+        end
+    end)
+
+    return gui
+end
+
+local function destroyParticleLayer()
+    if particleConn then
+        particleConn:Disconnect()
+        particleConn = nil
+    end
+    for _, p in ipairs(particles) do
+        if p.conn then p.conn:Disconnect() end
+        if p.frame then p.frame:Destroy() end
+    end
+    particles = {}
+    if particleLayer then
+        particleLayer:Destroy()
+        particleLayer = nil
+    end
+end
+
+-- ===== MENU =====
+local function buildMenu()
+    local gui = new("ScreenGui", {
+        Name = "FF_AdvancedMenu",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        Parent = playerGui,
+    })
+
+    -- Main floating panel (like screenshot).
+    local main = new("Frame", {
+        Name = "Main",
+        Size = UDim2.fromOffset(360, 420),
+        Position = UDim2.new(0.5, -180, 0.5, -210),
+        BackgroundColor3 = THEME.bg,
+        BackgroundTransparency = 0.06,
+        BorderSizePixel = 0,
+        Active = true,
+        Draggable = true,
+        Parent = gui,
+    })
+    corner(main, 16)
+
+    local stroke = new("UIStroke", {
+        Color = THEME.stroke,
+        Thickness = 1,
+        Transparency = 0.3,
+        Parent = main,
+    })
+
+    -- Title bar
+    local title = new("TextLabel", {
+        Size = UDim2.new(1, -24, 0, 34),
+        Position = UDim2.fromOffset(16, 10),
+        BackgroundTransparency = 1,
+        Text = "Components",
+        TextColor3 = THEME.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 16,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = main,
+    })
+
+    -- Left sidebar
+    local sidebar = new("Frame", {
+        Size = UDim2.new(0, 110, 1, -60),
+        Position = UDim2.fromOffset(10, 50),
+        BackgroundColor3 = THEME.panel,
+        BackgroundTransparency = 0.25,
+        BorderSizePixel = 0,
+        Parent = main,
+    })
+    corner(sidebar, 12)
+
+    local function sidebarItem(name, y)
+        local item = new("TextButton", {
+            Size = UDim2.new(1, -12, 0, 30),
+            Position = UDim2.fromOffset(6, y),
+            BackgroundColor3 = THEME.panel2,
+            BackgroundTransparency = 1,
+            Text = name,
+            TextColor3 = THEME.subtext,
+            Font = Enum.Font.Gotham,
+            TextSize = 13,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = sidebar,
+        })
+        item.TextXAlignment = Enum.TextXAlignment.Left
+        item.Padding = 0
+        local pad = Instance.new("UIPadding")
+        pad.PaddingLeft = UDim.new(0, 10)
+        pad.Parent = item
+        return item
+    end
+
+    sidebarItem("Main", 8)
+    sidebarItem("Components", 44)
+    sidebarItem("Settings", 80)
+
+    -- Content area
+    local content = new("Frame", {
+        Size = UDim2.new(1, -140, 1, -60),
+        Position = UDim2.fromOffset(130, 50),
+        BackgroundColor3 = THEME.panel,
+        BackgroundTransparency = 0.45,
+        BorderSizePixel = 0,
+        Parent = main,
+    })
+    corner(content, 12)
+
+    local function sectionLabel(text, y)
+        local l = new("TextLabel", {
+            Size = UDim2.new(1, -20, 0, 22),
+            Position = UDim2.fromOffset(10, y),
+            BackgroundTransparency = 1,
+            Text = text,
+            TextColor3 = THEME.text,
+            Font = Enum.Font.GothamBold,
+            TextSize = 13,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = content,
+        })
+        return l
+    end
+
+    local function subLabel(text, y)
+        local l = new("TextLabel", {
+            Size = UDim2.new(1, -20, 0, 18),
+            Position = UDim2.fromOffset(10, y),
+            BackgroundTransparency = 1,
+            Text = text,
+            TextColor3 = THEME.subtext,
+            Font = Enum.Font.Gotham,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = content,
+        })
+        return l
+    end
+
+    sectionLabel("Non Interactive", 8)
+    subLabel("Paragraph", 30)
+
+    sectionLabel("Interactive", 62)
+
+    local function buttonRow(text, y, onClick)
+        local b = new("TextButton", {
+            Size = UDim2.new(1, -20, 0, 26),
+            Position = UDim2.fromOffset(10, y),
+            BackgroundColor3 = THEME.panel2,
+            BackgroundTransparency = 0.2,
+            Text = text,
+            TextColor3 = THEME.text,
+            Font = Enum.Font.Gotham,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = content,
+        })
+        corner(b, 6)
+        local pad = Instance.new("UIPadding")
+        pad.PaddingLeft = UDim.new(0, 10)
+        pad.Parent = b
+        if onClick then b.MouseButton1Click:Connect(onClick) end
+        return b
+    end
+
+    buttonRow("Button", 84, function() print("[Menu] Button clicked") end)
+    buttonRow("Slider", 114)
+    buttonRow("Toggle", 144)
+    buttonRow("Input", 174)
+
+    return gui, main
+end
+
+-- ===== OPEN / CLOSE =====
+local menuGui, mainFrame
+
+local function openMenu()
+    menuOpen = true
+    if not menuGui then
+        menuGui, mainFrame = buildMenu()
+    else
+        menuGui.Enabled = true
+    end
+
+    -- Animate panel in.
+    mainFrame.Position = UDim2.new(0.5, -180, 0.5, -180)
+    mainFrame.BackgroundTransparency = 1
+    local ti = TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    TweenService:Create(mainFrame, ti, {
+        Position = UDim2.new(0.5, -180, 0.5, -210),
+        BackgroundTransparency = 0.06,
+    }):Play()
+
+    -- Particles fly across screen.
+    if not particleLayer then
+        particleLayer = createParticleLayer()
+    end
+end
+
+local function closeMenu()
+    menuOpen = false
+    if mainFrame then
+        local ti = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        TweenService:Create(mainFrame, ti, {
+            Position = UDim2.new(0.5, -180, 0.5, -180),
+            BackgroundTransparency = 1,
+        }):Play()
+        task.delay(0.18, function()
+            if menuGui then menuGui.Enabled = false end
+        end)
+    end
+    -- Remove particles completely.
+    destroyParticleLayer()
+end
+
+local function toggleMenu()
+    if menuOpen then closeMenu() else openMenu() end
+end
+
+-- ===== INPUT =====
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == TOGGLE_KEY then
+        toggleMenu()
+    end
+end)
+
+print("[FF Advanced Menu] Loaded. RightShift toggles menu + particles.")
